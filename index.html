@@ -325,6 +325,17 @@ const TRACKS = [
   { file:'music/03-ask.mp3',             title:'Aşk', artist:'Sertab Erener' },
   { file:'music/04-kurdish.mp3',         title:'گۆرانییەکی کوردی', artist:'Kürtçe aşk şarkısı', ku:true }
 ];
+/* Messages on the bridge LED strip, shown in this order (rtl:true = Kurdish) */
+const LED_MESSAGES = [
+  { t:'بۆ جوانترین ئافرەتی دنیا و ئەشقی من ڕۆزەکەم', rtl:true },
+  { t:'خۆشم دەوێیت ڕۆزەکەم ❤️', rtl:true },
+  { t:'Seni Seviyorum ❤️', rtl:false },
+  { t:'تۆ تاقە گوڵی هەموو ژیانمیت', rtl:true },
+  { t:'Sen hayatımın tek gülüsün', rtl:false },
+  { t:'هەموو شەوەکانی ئیستانبوڵ بە ناوی تۆ ڕووناکن', rtl:true },
+  { t:"Kalbim sonsuza dek senin, Rose'um ❤️", rtl:false },
+  { t:'باوان تا ئەبەد خۆشی دەوێیت، ڕۆزەکەم', rtl:true }
+];
 /* Measured from assets/bridge.jpg (normalised image coords, v = 0 bottom .. 1 top) */
 const BRIDGE = {
   src:'assets/bridge.jpg',          // 2000x946, "Bosphorus Dinner Cruise" by Ninara, CC BY 2.0 (Wikimedia Commons)
@@ -346,7 +357,7 @@ function fail(){ $('#fail').classList.add('show'); }
 if(!window.THREE){ fail(); return; }
 const TAU=Math.PI*2, D2R=Math.PI/180;
 const isMobile=(window.matchMedia&&matchMedia('(pointer:coarse)').matches)||/Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-const DPR=Math.min(window.devicePixelRatio||1,2);
+const DPR=Math.min(window.devicePixelRatio||1,isMobile?1.5:2);
 const Q=isMobile?0.7:1;
 const rand=(a,b)=>b===undefined?Math.random()*a:a+Math.random()*(b-a);
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
@@ -381,7 +392,7 @@ const U={time:{value:0},scale:{value:800},dpr:{value:DPR}};
 
 function mkRT(w,h,ms){
   const o={type:RT_TYPE,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,depthBuffer:!!ms,stencilBuffer:false,format:THREE.RGBAFormat};
-  if(ms && GL2 && THREE.WebGLMultisampleRenderTarget){ const r=new THREE.WebGLMultisampleRenderTarget(w,h,o); r.samples=isMobile?2:4; return r; }
+  if(ms && !isMobile && GL2 && THREE.WebGLMultisampleRenderTarget){ const r=new THREE.WebGLMultisampleRenderTarget(w,h,o); r.samples=isMobile?2:4; return r; }
   return new THREE.WebGLRenderTarget(w,h,o);
 }
 const rtMain=mkRT(4,4,true), rtFlat=mkRT(4,4), rtA=mkRT(4,4), rtB=mkRT(4,4), rtC=mkRT(4,4), rtD=mkRT(4,4);
@@ -416,6 +427,13 @@ function pass(mat,target){ postQuad.material=mat; renderer.setRenderTarget(targe
 function postProcess(opts){
   const src=opts.src||rtMain;
   brightMat.uniforms.tex.value=src.texture; brightMat.uniforms.thr.value=opts.thr; pass(brightMat,rtA);
+  if(isMobile){ // phones: one half-res separable blur, then composite
+    blurMat.uniforms.tex.value=rtA.texture; blurMat.uniforms.dir.value.set(1/rtA.width,0); pass(blurMat,rtB);
+    blurMat.uniforms.tex.value=rtB.texture; blurMat.uniforms.dir.value.set(0,1/rtA.height); pass(blurMat,rtA);
+    const m=compMat.uniforms; m.tex.value=src.texture; m.b1.value=rtA.texture; m.b2.value=rtA.texture;
+    m.s1.value=opts.s1+opts.s2*0.7; m.s2.value=0; m.tone.value=opts.tone?1:0; m.expo.value=opts.expo||1; m.vig.value=opts.vig; m.grain.value=opts.grain;
+    pass(compMat,null); return;
+  }
   blurMat.uniforms.tex.value=rtA.texture; blurMat.uniforms.dir.value.set(1/rtA.width,0); pass(blurMat,rtB);
   blurMat.uniforms.tex.value=rtB.texture; blurMat.uniforms.dir.value.set(0,1/rtA.height); pass(blurMat,rtA);
   blurMat.uniforms.tex.value=rtA.texture; blurMat.uniforms.dir.value.set(1/rtC.width,0); pass(blurMat,rtC);
@@ -546,9 +564,7 @@ float vToY(float v){ return ((v-uMap.y)/uMap.w+0.5)*uView.y; }
 float waterV(float u){ return uLines.z+uLines.w*(u-0.5); }
 vec3 photo(vec2 uv){ return texture2D(uPhoto,clamp(uv,vec2(0.0005),vec2(0.9995))).rgb; }
 vec3 skyExt(vec2 uv){
-  vec3 c=vec3(0.0);
-  for(int i=-3;i<=3;i++){ c+=photo(vec2(uv.x+float(i)*0.012,0.985)); }
-  c/=7.0;
+  vec3 c=(photo(vec2(uv.x-0.02,0.985))+photo(vec2(uv.x,0.985))+photo(vec2(uv.x+0.02,0.985)))/3.0;
   return mix(c,c*0.3,smoothstep(1.0,1.7,uv.y));
 }
 vec3 scene(vec2 uv){
@@ -599,14 +615,8 @@ vec3 ledGlow(vec2 p){
   vec2 d=p-uLedP0; float s=dot(d,uLedDir); float t=dot(d,vec2(uLedDir.y,-uLedDir.x));
   float dist=t<0.0?-t:max(0.0,t-uLedH);
   if(dist>uLedH*1.4||s<-20.0||s>uLedLen+20.0) return vec3(0.0);
-  float col=floor(s/uPitch); float sx=s/uLedLen; vec3 acc=vec3(0.0);
-  for(int i=-3;i<=3;i++){
-    for(int j=0;j<3;j++){
-      float row=floor(uLedRows*(0.2+0.3*float(j)));
-      acc+=textMix(vec2(col+float(i)*4.0,row),sx);
-    }
-  }
-  acc/=21.0;
+  float col=floor(s/uPitch); float sx=s/uLedLen; float row=floor(uLedRows*0.5);
+  vec3 acc=(textMix(vec2(col-6.0,row),sx)+textMix(vec2(col,row),sx)+textMix(vec2(col+6.0,row),sx))*0.24;
   return acc*exp(-dist/(uLedH*0.32))*0.9*uLedOn*(t<0.0?1.0:0.8);
 }
 vec3 ledSoft(vec2 p){
@@ -645,8 +655,8 @@ void main(){
     float Dm=uView.y*0.11;
     float my=yw+Dm*(1.0-exp(-dW/Dm));
     vec3 refl=vec3(0.0);
-    for(int k=0;k<5;k++){ float o=(float(k)-2.0)*(1.4+dW*0.022); refl+=scene(toUV(vec2(p.x+disp.x, my+disp.y*1.2+o))); }
-    refl/=5.0;
+    for(int k=0;k<3;k++){ float o=(float(k)-1.0)*(2.2+dW*0.03); refl+=scene(toUV(vec2(p.x+disp.x, my+disp.y*1.2+o))); }
+    refl/=3.0;
     vec3 own=photo(toUV(p+disp*0.6));
     float inPhoto=smoothstep(0.0,0.07,uv.y);
     col=mix(refl*0.6, mix(own, refl*0.75, 0.2), inPhoto);
@@ -656,7 +666,7 @@ void main(){
     // LED reflection, vertically stretched streaks
     vec2 pl=vec2(p.x+disp.x*(2.5+dW*0.025), yw+Dm*1.25*(1.0-exp(-dW/(Dm*1.25)))+disp.y*3.0);
     vec3 lr=vec3(0.0);
-    for(int k=0;k<5;k++){ lr+=ledSoft(pl+vec2(0.0,float(k)*uLedH*0.35-uLedH*0.5)); }
+    for(int k=0;k<3;k++){ lr+=ledSoft(pl+vec2(0.0,float(k)*uLedH*0.5-uLedH*0.5))*1.66; }
     float brk=smoothstep(0.25,0.75,n2(vec2(p.x*0.05,wp.y*3.0-t*1.3)));
     col+=lr*0.2*(0.45+0.9*brk)*smoothstep(0.0,10.0,dW);
     // flash reflection
@@ -706,6 +716,8 @@ function makeLedText(str,rtl,rows,font,grad){
   }
   y.putImageData(id,0,0);
   const tex=new THREE.CanvasTexture(sm); tex.minFilter=THREE.NearestFilter; tex.magFilter=THREE.NearestFilter; tex.generateMipmaps=false;
+  tex.wrapS=tex.wrapT=THREE.ClampToEdgeWrapping; tex.unpackAlignment=1; tex.needsUpdate=true;
+  if(maxC<minC){ minC=0; maxC=cols-1; }
   return {tex,cols,rows,first:minC,last:maxC};
 }
 
@@ -748,17 +760,44 @@ function buildBridge(){
   const deckAt=uu=>BRIDGE.deckV+BRIDGE.deckSlope*(uu-0.5);
   const waterAt=uu=>BRIDGE.waterV+BRIDGE.waterSlope*(uu-0.5);
 
-  /* ---------- LED show ---------- */
-  const KU_TEXT='بۆ جوانترین ئافرەتی دنیا و ئەشقی من ڕۆزەکەم';
-  const TR_TEXT='Seni Seviyorum ❤️';
-  const led={rows:isMobile?18:20, texKu:null, texTr:null, stage:'ku', t:0, sweepT:-1, A:null, B:null, aOff:0, bOff:0, scroll:false, speed:60, len:400, fitKu:true, ready:false, visitedTr:false,
+  /* ---------- LED show: ordered list of messages, one golden sweep per change ----------
+     A = message currently on the girder, B = message being revealed by the sweep (A===B when idle).
+     Each slot keeps its own offset in diodes; fit messages are centred, long ones run as a marquee
+     (RTL travels left->right, LTR travels right->left). */
+  const KG=['#ffe2b0','#ffc27a','#ff8a8a','#ffd7a0','#ffe9c4'], TG=['#ffe6bd','#ffc983','#ffb0a0','#ffe2b6'];
+  const led={rows:isMobile?18:20, tex:[], idx:0, A:null, B:null, sweepT:-1, hold:0, queued:false, speed:60, len:400, cols:100, pitch:1.3, ready:false, lastKey:'',
     build(){
-      this.texKu=makeLedText(KU_TEXT,true,this.rows,'800',['#ffe2b0','#ffc27a','#ff8a8a','#ffd7a0','#ffe9c4']);
-      this.texTr=makeLedText(TR_TEXT,false,this.rows,'700',['#ffe6bd','#ffc983','#ffb0a0','#ffe2b6']);
-      this.ready=true; this.layout(); this.show('ku',true);
+      this.tex=LED_MESSAGES.map(m=>{ const t=makeLedText(m.t,m.rtl,this.rows,m.rtl?'800':'700',m.rtl?KG:TG); t.rtl=m.rtl; return t; });
+      this.ready=true; this.layout(); this.show(0,true);
+    },
+    fits(tx){ return (tx.last-tx.first+1)<=this.cols*0.92; },
+    startOff(tx){
+      if(this.fits(tx)) return Math.round((this.cols-(tx.last+tx.first+1))/2);
+      const w=tx.last-tx.first+1;
+      return tx.rtl ? Math.round(this.cols*0.86-w-tx.first) : Math.round(this.cols*0.14-tx.first);
+    },
+    bind(){
+      u.uLedA.value=this.A.tx.tex; u.uLedASz.value.set(this.A.tx.cols,this.A.tx.rows);
+      u.uLedB.value=this.B.tx.tex; u.uLedBSz.value.set(this.B.tx.cols,this.B.tx.rows);
+    },
+    finishSweep(){ this.sweepT=-1; u.uSweep.value=2; this.A=this.B; this.bind(); },
+    show(i,instant){
+      if(!this.ready||!this.tex.length) return;
+      const n=this.tex.length; i=((i%n)+n)%n; this.idx=i;
+      const s={tx:this.tex[i],off:this.startOff(this.tex[i])};
+      if(instant||!this.B){ this.A=s; this.B=s; this.sweepT=-1; u.uSweep.value=2; }
+      else { if(this.sweepT>=0) this.finishSweep(); this.A=this.B; this.B=s; this.sweepT=0; Sfx.sweep(); }
+      this.hold=0; this.queued=false; this.bind();
+    },
+    next(fromTap){
+      if(!this.ready) return;
+      if(this.sweepT>=0){ this.finishSweep(); this.queued=true; return; }   // tapped mid-sweep: snap to the full message, advance shortly after
+      if(fromTap&&this.hold<1.2){ this.queued=true; return; }               // rapid taps: every message stays fully readable for a moment
+      this.show(this.idx+1);
+      if(state.started) markBridge();
     },
     layout(){
-      if(!this.texKu) return;
+      if(!this.tex.length) return;
       const ua=V.cx-V.fw*0.5, ub=V.cx+V.fw*0.5;
       const p0=imgToScreen(ua,deckAt(ua),{x:0,y:0});
       const p1=imgToScreen(ub,deckAt(ub),{x:0,y:0});
@@ -768,58 +807,38 @@ function buildBridge(){
       const pitch=hTarget/(this.rows+1.2);
       u.uLedP0.value.set(p0.x,p0.y); u.uLedDir.value.set(dx/L,dy/L); u.uLedLen.value=L; u.uLedH.value=hTarget; u.uPitch.value=pitch; u.uLedRows.value=this.rows;
       this.len=L; this.pitch=pitch; this.cols=L/pitch;
-      const kuW=(this.texKu.last-this.texKu.first+1);
-      this.fitKu = kuW <= this.cols*0.92;
-      this.speed = (isMobile?62:80)/pitch;
+      this.speed = (W<H?62:80)/pitch;
       { const uL=V.cx-V.fw*0.5, uR=V.cx+V.fw*0.5; const yL=imgToScreen(uL,waterAt(uL),{x:0,y:0}).y, yR=imgToScreen(uR,waterAt(uR),{x:0,y:0}).y; fx.setWater(yL,(yR-yL)/W); }
-      const key=this.fitKu+'|'+Math.round(this.cols);
+      // only re-place text when the strip's diode count really changes (resize / rotation), never per frame
+      const key=String(Math.round(this.cols));
       if(key!==this.lastKey){
         this.lastKey=key;
-        if(this.A===this.texKu) this.aOff=this.kuStart(); else if(this.A===this.texTr) this.aOff=this.center(this.texTr);
-        if(this.B===this.texKu) this.bOff=this.kuStart(); else if(this.B===this.texTr) this.bOff=this.center(this.texTr);
+        if(this.A) this.A.off=this.startOff(this.A.tx);
+        if(this.B&&this.B!==this.A) this.B.off=this.startOff(this.B.tx);
       }
     },
-    center(t){ return Math.round((this.cols-(t.last+t.first+1))/2); },
-    show(stage,instant){
-      if(!this.ready||!this.texKu||!this.texTr) return;
-      const tx=stage==='ku'?this.texKu:this.texTr;
-      const off=stage==='ku'?this.kuStart():this.center(this.texTr);
-      if(instant||!this.B){ this.B=tx; this.bOff=off; this.A=tx; this.aOff=off; u.uSweep.value=2; this.sweepT=-1; }
-      else { this.A=this.B; this.aOff=this.bOff; this.B=tx; this.bOff=off; this.sweepT=0; Sfx.sweep(); }
-      this.stage=stage; this.t=0;
-      u.uLedA.value=this.A.tex; u.uLedASz.value.set(this.A.cols,this.A.rows);
-      u.uLedB.value=this.B.tex; u.uLedBSz.value.set(this.B.cols,this.B.rows);
-    },
-    next(){ if(!this.ready) return; this.show(this.stage==='ku'?'tr':'ku'); if(this.stage==='tr') markBridge(); },
     update(dt){
-      if(!this.ready) return;
+      if(!this.ready||!this.A) return;
       u.uLedOn.value=damp(u.uLedOn.value, state.view==='bridge'?1:0.0, 2.2, dt);
       if(this.sweepT>=0){
         this.sweepT+=dt/1.5; const k=easeInOut(Math.min(1,this.sweepT));
         u.uSweep.value=-0.06+k*1.12;
         const pS=k*this.len; const x=u.uLedP0.value.x+u.uLedDir.value.x*pS, y=u.uLedP0.value.y+u.uLedDir.value.y*pS-u.uLedH.value*0.5;
         for(let i=0;i<3;i++) fx.spawn({x:x+rand(-4,4),y:y+rand(-u.uLedH.value*0.4,u.uLedH.value*0.4),vx:rand(-30,30),vy:rand(10,70),r:2.2,g:1.6,b:1.0,size:rand(2,4),sizeEnd:0,life:rand(.4,.9),drag:2,grav:-30,tw:1});
-        if(this.sweepT>=1){ this.sweepT=-1; u.uSweep.value=2; this.A=this.B; this.aOff=this.bOff; u.uLedA.value=this.A.tex; u.uLedASz.value.set(this.A.cols,this.A.rows); }
+        if(this.sweepT>=1) this.finishSweep();
       }
-      // marquee for Kurdish when it does not fit
-      const scrollAB=(tex,offKey)=>{ if(tex===this.texKu && !this.fitKu){ this[offKey]+=this.speed*dt; } };
-      scrollAB(this.A,'aOff'); if(this.B!==this.A) scrollAB(this.B,'bOff'); else this.bOff=this.aOff;
-      u.uLedAOff.value=Math.floor(this.aOff); u.uLedBOff.value=Math.floor(this.bOff);
+      // marquee for any message that does not fit
+      const scroll=s=>{ if(!this.fits(s.tx)) s.off+=(s.tx.rtl?1:-1)*this.speed*dt; };
+      scroll(this.B); if(this.A!==this.B) scroll(this.A);
+      u.uLedAOff.value=Math.floor(this.A.off); u.uLedBOff.value=Math.floor(this.B.off);
       if(state.view!=='bridge'||state.trans||!state.started) return;
-      this.t+=dt;
-      if(this.sweepT<0){
-        if(this.stage==='ku'){
-          const done = this.fitKu ? this.t>5.2 : (this.bOff + this.texKu.first > this.cols+2);
-          if(done) this.next();
-        } else if(this.t>5.4) this.next();
-      }
+      if(this.sweepT>=0) return;
+      this.hold+=dt;
+      const tx=this.B.tx;
+      const done=this.fits(tx) ? this.hold>5.2 : (tx.rtl ? this.B.off+tx.first>this.cols+2 : this.B.off+tx.last<-2);
+      if(this.queued&&this.hold>=1.2){ this.show(this.idx+1); markBridge(); }
+      else if(done) this.show(this.idx+1);
     }
-  };
-  led.kuStart=function(){
-    if(this.fitKu) return this.center(this.texKu);
-    // RTL marquee: text travels left -> right; begin with the first words already near the right side
-    const w=this.texKu.last-this.texKu.first+1;
-    return Math.round(this.cols*0.86 - w - this.texKu.first);
   };
 
   const rockets=[];
@@ -858,7 +877,7 @@ function buildBridge(){
     const deckY=imgToScreen(V.cx,deckAt(V.cx),{x:0,y:0}).y;
     const ty = y>deckY+H*0.06 ? clamp(y,deckY+H*0.12,H*0.9) : rand(H*0.65,H*0.85);
     launch(clamp(px,W*0.08,W*0.92),ty);
-    led.next();
+    led.next(true);
   }
   function drag(dx,dy){ V.dxT=clamp(V.dxT-dx/W*0.35,-0.06,0.06); V.dyT=clamp(V.dyT+dy/H*0.2,-0.025,0.025); }
   function showFirework(){ launch(rand(W*0.1,W*0.9),rand(H*0.6,H*0.88)); }
@@ -873,7 +892,7 @@ function buildBridge(){
    ===================================================================== */
 const BAKE_FS=`
 precision highp float;
-uniform float uMode; uniform float uMoon; uniform vec4 uCr[40];
+uniform float uMode; uniform float uMoon; uniform float uW; uniform vec4 uCr[20];
 varying vec2 vUv;
 ${NOISE3}
 float fbm(vec3 p,int o){ float s=0.0,a=0.5; for(int i=0;i<8;i++){ if(i>=o) break; s+=a*n3(p); p=p*2.03+vec3(1.7,9.2,3.1); a*=0.5; } return s; }
@@ -881,7 +900,7 @@ float ridged(vec3 p){ float s=0.0,a=0.5; for(int i=0;i<5;i++){ float n=1.0-abs(n
 vec3 dirFromUv(vec2 uv){ float ph=uv.x*6.2831853; float th=(1.0-uv.y)*3.14159265; return vec3(-cos(ph)*sin(th),cos(th),sin(ph)*sin(th)); }
 float craters(vec3 p,out float rim){
   float h=0.0; rim=0.0;
-  for(int i=0;i<40;i++){
+  for(int i=0;i<20;i++){
     vec4 c=uCr[i]; float d=acos(clamp(dot(p,c.xyz),-1.0,1.0))/c.w*(1.0+0.28*(n3(p*18.0+c.xyz*7.0)-0.5));
     if(d<2.2){
       float dep=0.06*sqrt(c.w*6.0);
@@ -895,7 +914,7 @@ float craters(vec3 p,out float rim){
 void main(){
   vec3 p=dirFromUv(vUv);
   float rim; float cr=craters(p,rim);
-  float base=fbm(p*2.1,7);
+  float base=fbm(p*2.1,5);
   float rg=ridged(p*3.2);
   float h=base*0.55+rg*0.3+cr;
   float fine=fbm(p*38.0,4);
@@ -911,8 +930,9 @@ void main(){
   // fissures: thin lines where noise crosses 0.5, in some regions
   float fz=abs(n3(p*7.0+vec3(2.0))-0.5)+abs(n3(p*15.0)-0.5)*0.35;
   float region=smoothstep(0.5,0.62,fbm(p*1.3+vec3(9.0),4));
-  float fis=smoothstep(0.022,0.0,fz)*region;
-  float fis2=smoothstep(0.012,0.0,abs(n3(p*22.0+vec3(5.0))-0.5))*region*0.5;
+  float wk=pow(1024.0/uW,0.75);
+  float fis=smoothstep(0.022*wk,0.0,fz)*region;
+  float fis2=smoothstep(0.012*wk,0.0,abs(n3(p*22.0+vec3(5.0))-0.5))*region*0.5;
   float F=clamp(fis+fis2,0.0,1.0);
   h-=F*0.035;
   vec3 basalt=mix(vec3(0.016,0.016,0.018),vec3(0.05,0.047,0.046),smoothstep(0.35,0.7,base));
@@ -930,12 +950,12 @@ void main(){
 function bake(w,h,mode,moon,craterArr){
   const rt=new THREE.WebGLRenderTarget(w,h,{type:THREE.UnsignedByteType,format:THREE.RGBAFormat,minFilter:THREE.LinearMipmapLinearFilter,magFilter:THREE.LinearFilter,generateMipmaps:true,depthBuffer:false,stencilBuffer:false,wrapS:THREE.RepeatWrapping,wrapT:THREE.ClampToEdgeWrapping});
   rt.texture.anisotropy=renderer.capabilities.getMaxAnisotropy();
-  const m=new THREE.ShaderMaterial({uniforms:{uMode:{value:mode},uMoon:{value:moon?1:0},uCr:{value:craterArr}},vertexShader:PV,fragmentShader:BAKE_FS,depthTest:false,depthWrite:false});
+  const m=new THREE.ShaderMaterial({uniforms:{uMode:{value:mode},uMoon:{value:moon?1:0},uW:{value:w},uCr:{value:craterArr}},vertexShader:PV,fragmentShader:BAKE_FS,depthTest:false,depthWrite:false});
   pass(m,rt); m.dispose(); return rt.texture;
 }
 function craterList(seed,n,minR,maxR){
   const r=mulberry32(seed), out=[];
-  for(let i=0;i<40;i++){ if(i>=n){ out.push(new THREE.Vector4(0,1,0,0.0001)); continue; }
+  for(let i=0;i<20;i++){ if(i>=n){ out.push(new THREE.Vector4(0,1,0,0.0001)); continue; }
     const u=r()*2-1, t=r()*TAU, s=Math.sqrt(1-u*u); const rad=minR+Math.pow(r(),2.2)*(maxR-minR);
     out.push(new THREE.Vector4(s*Math.cos(t),u,s*Math.sin(t),rad)); }
   return out;
@@ -975,10 +995,10 @@ function buildPlanet(env){
   const rng=mulberry32(11);
   const R=3;
   const SUN=new V3(-0.78,0.42,-0.46).normalize();
-  S.add(new THREE.Mesh(new THREE.SphereGeometry(900,48,24),new THREE.ShaderMaterial({vertexShader:`varying vec3 vDir; void main(){ vDir=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,fragmentShader:SKY_FS,side:THREE.BackSide,depthWrite:false})));
+  S.add(new THREE.Mesh(new THREE.SphereGeometry(900,32,16),new THREE.ShaderMaterial({vertexShader:`varying vec3 vDir; void main(){ vDir=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,fragmentShader:SKY_FS,side:THREE.BackSide,depthWrite:false})));
   // star field with colour temperatures
   {
-    const n=isMobile?2600:4200, pos=new Float32Array(n*3), col=new Float32Array(n*3), sz=new Float32Array(n), ph=new Float32Array(n);
+    const n=isMobile?1600:3200, pos=new Float32Array(n*3), col=new Float32Array(n*3), sz=new Float32Array(n), ph=new Float32Array(n);
     const temps=[[0.72,0.8,1.0],[0.86,0.9,1.0],[1,1,1],[1,0.93,0.82],[1,0.84,0.64],[1,0.74,0.5]];
     const bn=new V3(0.42,0.88,-0.22).normalize();
     for(let i=0;i<n;i++){
@@ -1002,52 +1022,52 @@ function buildPlanet(env){
   S.add(new THREE.AmbientLight(0x1a1c24,0.25));
 
   // baked PBR maps
-  const big=isMobile?1024:2048;
-  const cr=craterList(5,40,0.025,0.16);
+  const big=isMobile?512:1024;
+  const cr=craterList(5,20,0.035,0.17);
   const tAlb=bake(big,big/2,0,false,cr), tH=bake(big,big/2,1,false,cr), tR=bake(big,big/2,2,false,cr), tE=bake(big,big/2,3,false,cr);
   const world=new THREE.Group(); S.add(world);
-  const seg=isMobile?[180,90]:[256,128];
+  const seg=isMobile?[96,48]:[128,64];
   const planetMat=new THREE.MeshStandardMaterial({map:tAlb,bumpMap:tH,bumpScale:isMobile?0.035:0.028,roughnessMap:tR,roughness:1,metalness:0.0,emissive:new THREE.Color(1.0,0.74,0.42),emissiveMap:tE,emissiveIntensity:0.95});
   const planet=new THREE.Mesh(new THREE.SphereGeometry(R,seg[0],seg[1]),planetMat); world.add(planet);
   const atmU={uSun:{value:SUN},uInner:{value:1}};
-  const atmIn=new THREE.Mesh(new THREE.SphereGeometry(R*1.003,96,48),new THREE.ShaderMaterial({uniforms:atmU,vertexShader:ATM_VS,fragmentShader:ATM_FS,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+  const atmIn=new THREE.Mesh(new THREE.SphereGeometry(R*1.003,64,32),new THREE.ShaderMaterial({uniforms:atmU,vertexShader:ATM_VS,fragmentShader:ATM_FS,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
   world.add(atmIn);
-  const atmOut=new THREE.Mesh(new THREE.SphereGeometry(R*1.045,96,48),new THREE.ShaderMaterial({uniforms:{uSun:{value:SUN},uInner:{value:0}},vertexShader:ATM_VS,fragmentShader:ATM_FS,side:THREE.BackSide,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+  const atmOut=new THREE.Mesh(new THREE.SphereGeometry(R*1.045,64,32),new THREE.ShaderMaterial({uniforms:{uSun:{value:SUN},uInner:{value:0}},vertexShader:ATM_VS,fragmentShader:ATM_FS,side:THREE.BackSide,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
   world.add(atmOut);
 
   // distant cratered crescent moon
-  const mcr=craterList(9,40,0.03,0.22);
-  const moonMat=new THREE.ShaderMaterial({uniforms:{tA:{value:bake(1024,512,0,true,mcr)},tH:{value:bake(1024,512,1,true,mcr)},uSun:{value:SUN}},
+  const mcr=craterList(9,20,0.04,0.22);
+  const moonMat=new THREE.ShaderMaterial({uniforms:{tA:{value:bake(512,256,0,true,mcr)},tH:{value:bake(512,256,1,true,mcr)},uSun:{value:SUN}},
     vertexShader:`varying vec3 vN; varying vec2 vUv; void main(){ vUv=uv; vN=normalize(mat3(modelMatrix)*normal); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
     fragmentShader:`uniform sampler2D tA; uniform sampler2D tH; uniform vec3 uSun; varying vec3 vN; varying vec2 vUv;
       void main(){ vec3 a=texture2D(tA,vUv).rgb; float h=texture2D(tH,vUv).r; vec3 N=normalize(vN);
         float l=max(dot(N,uSun),0.0); l=pow(l,0.8)*(0.75+0.5*h);
         vec3 c=a*vec3(1.0,0.9,0.74)*l*4.2 + a*0.004;
         gl_FragColor=vec4(c,1.0); }`});
-  const moon=new THREE.Mesh(new THREE.SphereGeometry(2.6,96,48),moonMat);
+  const moon=new THREE.Mesh(new THREE.SphereGeometry(2.6,48,24),moonMat);
   moon.scale.setScalar(1.2); moon.position.set(-42,1.5,-52); S.add(moon);
 
   // ---------- cloche, base, rose ----------
   const roseRoot=new THREE.Group(); roseRoot.position.set(0,R-0.035,0); world.add(roseRoot);
   const bronze=new THREE.MeshStandardMaterial({color:new THREE.Color(0.2,0.1,0.045),metalness:1,roughness:0.34,envMap:env,envMapIntensity:1.4});
   const goldM=new THREE.MeshStandardMaterial({color:new THREE.Color(0.95,0.68,0.32),metalness:1,roughness:0.22,envMap:env,envMapIntensity:1.6});
-  const plinth=new THREE.Mesh(new THREE.CylinderGeometry(0.88,0.95,0.16,96),bronze); plinth.position.y=0.08; roseRoot.add(plinth);
-  const lip=new THREE.Mesh(new THREE.TorusGeometry(0.82,0.022,16,128),goldM); lip.rotation.x=Math.PI/2; lip.position.y=0.17; roseRoot.add(lip);
-  const step2=new THREE.Mesh(new THREE.CylinderGeometry(0.8,0.84,0.05,96),bronze); step2.position.y=0.18; roseRoot.add(step2);
+  const plinth=new THREE.Mesh(new THREE.CylinderGeometry(0.88,0.95,0.16,64),bronze); plinth.position.y=0.08; roseRoot.add(plinth);
+  const lip=new THREE.Mesh(new THREE.TorusGeometry(0.82,0.022,10,72),goldM); lip.rotation.x=Math.PI/2; lip.position.y=0.17; roseRoot.add(lip);
+  const step2=new THREE.Mesh(new THREE.CylinderGeometry(0.8,0.84,0.05,64),bronze); step2.position.y=0.18; roseRoot.add(step2);
   const soil=new THREE.Mesh(new THREE.CylinderGeometry(0.76,0.76,0.03,64),new THREE.MeshStandardMaterial({color:new THREE.Color(0.012,0.012,0.012),roughness:1})); soil.position.y=0.205; roseRoot.add(soil);
   const DH=1.62, DR=0.74; const dp=[];
-  for(let i=0;i<=40;i++){ const t=i/40; let y,r; if(t<0.55){ y=t/0.55*DH*0.6; r=DR; } else { const a=(t-0.55)/0.45*Math.PI/2; y=DH*0.6+Math.sin(a)*DH*0.4; r=DR*Math.cos(a); } dp.push(new THREE.Vector2(Math.max(r,0.0005),y)); }
-  const domeGeo=new THREE.LatheGeometry(dp,96);
+  for(let i=0;i<=28;i++){ const t=i/28; let y,r; if(t<0.55){ y=t/0.55*DH*0.6; r=DR; } else { const a=(t-0.55)/0.45*Math.PI/2; y=DH*0.6+Math.sin(a)*DH*0.4; r=DR*Math.cos(a); } dp.push(new THREE.Vector2(Math.max(r,0.0005),y)); }
+  const domeGeo=new THREE.LatheGeometry(dp,64);
   const glass=new THREE.MeshPhysicalMaterial({color:0xffffff,metalness:0,roughness:0.02,transparent:true,opacity:0.04,envMap:env,envMapIntensity:1.5,clearcoat:1,clearcoatRoughness:0.02,side:THREE.DoubleSide,depthWrite:false});
   const dome=new THREE.Mesh(domeGeo,glass); dome.position.y=0.2; dome.renderOrder=8; roseRoot.add(dome);
   const domeRim=new THREE.Mesh(domeGeo,new THREE.ShaderMaterial({vertexShader:ATM_VS,fragmentShader:GLASS_FS,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,side:THREE.DoubleSide})); domeRim.position.y=0.2; domeRim.renderOrder=9; roseRoot.add(domeRim);
-  const knob=new THREE.Mesh(new THREE.SphereGeometry(0.055,24,16),goldM); knob.position.y=0.2+DH+0.035; roseRoot.add(knob);
+  const knob=new THREE.Mesh(new THREE.SphereGeometry(0.055,16,12),goldM); knob.position.y=0.2+DH+0.035; roseRoot.add(knob);
   const domeHit=new THREE.Mesh(new THREE.CylinderGeometry(0.95,0.95,2.0,12),new THREE.MeshBasicMaterial()); domeHit.visible=false; domeHit.position.y=1.0; domeHit.userData.kind='dome'; roseRoot.add(domeHit);
   const roseKey=new THREE.PointLight(0xffd8b0,1.1,4,2); roseKey.position.set(0.9,1.5,1.2); roseRoot.add(roseKey);
   const roseRim=new THREE.PointLight(0xff7060,0.9,3,2); roseRim.position.set(-0.7,1.2,-0.9); roseRoot.add(roseRim);
 
   function petalGeo(w,h,cup,bend,curl,ruffle,seed){
-    const g=new THREE.PlaneGeometry(1,1,12,16); const P=g.attributes.position, n=P.count, col=new Float32Array(n*3);
+    const g=new THREE.PlaneGeometry(1,1,isMobile?8:10,isMobile?10:13); const P=g.attributes.position, n=P.count, col=new Float32Array(n*3);
     const deep=[0.05,0.002,0.008], mid=[0.2,0.006,0.022], edge=[0.36,0.02,0.05];
     for(let i=0;i<n;i++){
       const uu=P.getX(i)+0.5, v=P.getY(i)+0.5, xn=(uu-0.5)*2;
@@ -1113,10 +1133,10 @@ function buildPlanet(env){
     const g=new THREE.Group(); g.position.copy(n).multiplyScalar(R*1.24); world.add(g);
     const bill=new THREE.Group(); g.add(bill);
     const coreM=new THREE.MeshBasicMaterial({color:new THREE.Color(2.4,1.7,0.9)});
-    const core=new THREE.Mesh(new THREE.SphereGeometry(0.045,20,14),coreM); bill.add(core);
+    const core=new THREE.Mesh(new THREE.SphereGeometry(0.045,12,8),coreM); bill.add(core);
     const ringM=new THREE.MeshBasicMaterial({color:new THREE.Color(1.4,1.05,0.6),transparent:true,opacity:0.9});
-    const ring=new THREE.Mesh(new THREE.TorusGeometry(0.15,0.0045,8,96),ringM); bill.add(ring);
-    const ring2=new THREE.Mesh(new THREE.TorusGeometry(0.22,0.002,6,96),new THREE.MeshBasicMaterial({color:new THREE.Color(0.9,0.7,0.4),transparent:true,opacity:0.5})); bill.add(ring2);
+    const ring=new THREE.Mesh(new THREE.TorusGeometry(0.15,0.0045,6,56),ringM); bill.add(ring);
+    const ring2=new THREE.Mesh(new THREE.TorusGeometry(0.22,0.002,4,56),new THREE.MeshBasicMaterial({color:new THREE.Color(0.9,0.7,0.4),transparent:true,opacity:0.5})); bill.add(ring2);
     const lineG=new THREE.BufferGeometry().setFromPoints([new V3(0,0,0),n.clone().multiplyScalar(-R*0.235)]);
     g.add(new THREE.Line(lineG,new THREE.LineBasicMaterial({color:new THREE.Color(0.7,0.55,0.32),transparent:true,opacity:0.45})));
     const hit=new THREE.Mesh(new THREE.SphereGeometry(0.4,8,6),new THREE.MeshBasicMaterial()); hit.visible=false; hit.userData={kind:'beacon',i}; g.add(hit);
@@ -1192,15 +1212,15 @@ const STATIONS=[
 { ku:'تاقە گوڵەکەی ژێر شووشەکە', tr:'Cam Fanustaki Tek Gül', sk:'تاقە گوڵ', st:'Tek Gül',
   body:()=>K(P([
     'لە هەموو باخچەکانی سەر زەویدا هەزاران گوڵ هەن، هەموویان جوانن، بەڵام هیچیان تۆ نین.',
-    'شازادە بچکۆلە لە ڕێوییەکەوە فێر بوو کە:<span class="q">«ئەو کاتەی بۆ گوڵەکەت تەرخانت کردووە، ئەوەیە وای کردووە گوڵەکەت ئەوەندە گرنگ بێت.»</span>',
+    'لە چیرۆکی شازادە بچکۆلەدا، ڕێوییەکە دەڵێت:<span class="q">«ئەو کاتەی بۆ گوڵەکەت تەرخانت کردووە، ئەوەیە وای کردووە گوڵەکەت ئەوەندە گرنگ بێت.»</span>',
     'منیش هەموو ئێوارەکانی خۆمم بۆ تۆ تەرخان کرد، ڕۆزەکەم. هەموو ترس و هیواکانم لە ژێر ئەم شووشە ڕوونەدا شاردەوە، تا هیچ بایەکی سارد نەگاتە گەڵاکانت.',
-    'تۆ <span class="hl">تاقە گوڵەکەمی</span>؛ چونکە من بە خۆشەویستی ئاوم داویت، تەنانەت دڕکەکانی تۆشم خۆش دەوێت، و گوێم لە بێدەنگییەکانت گرتووە کاتێک هیچ کەس گوێی لێ نەدەگرتن.',
+    'تۆ <span class="hl">شازادە بچکۆلەکەم و تاقە گوڵەکەمی</span>؛ چونکە من بە خۆشەویستی ئاوم داویت، تەنانەت دڕکەکانی تۆشم خۆش دەوێت، و گوێم لە بێدەنگییەکانت گرتووە کاتێک هیچ کەس گوێی لێ نەدەگرتن.',
     'با ملیۆنان گوڵ لە گەردووندا بگەشێنەوە... دڵی من تەنها ناوی یەک گوڵ دەزانێت: <span class="hl">ڕۆز</span>.'
   ]))+ORN(STAR_SVG)+T(P([
     'Dünyanın bütün bahçelerinde binlerce gül var; hepsi güzel, ama hiçbiri sen değilsin.',
-    'Küçük Prens tilkiden şunu öğrenmişti:<span class="q">«Gülünü senin için bu kadar önemli kılan, ona harcadığın zamandır.»</span>',
+    'Küçük Prens’in hikâyesinde tilki şöyle der:<span class="q">«Gülünü senin için bu kadar önemli kılan, ona harcadığın zamandır.»</span>',
     'Ben de bütün akşamlarımı sana harcadım, Rose. Bütün korkularımı, bütün umutlarımı bu şeffaf fanusun altına sakladım; hiçbir soğuk rüzgâr yapraklarına dokunmasın diye.',
-    'Sen benim <span class="hl">tek gülümsün</span>; çünkü seni sevgiyle suladım, dikenlerini bile sevdim, kimse dinlemezken sessizliğini ben dinledim.',
+    'Sen benim <span class="hl">Küçük Prensim ve tek gülümsün</span>; çünkü seni sevgiyle suladım, dikenlerini bile sevdim, kimse dinlemezken sessizliğini ben dinledim.',
     'Evrende milyonlarca gül açsın... kalbim yalnızca tek bir gülün adını bilir: <span class="hl">Rose</span>.'
   ]))},
 { ku:'شەوەکانی ئیستانبوڵ و تۆ', tr:'İstanbul Geceleri ve Sen', sk:'ئیستانبوڵ', st:'İstanbul',
@@ -1222,62 +1242,62 @@ const STATIONS=[
     <div class="sub"><span class="k" dir="rtl" lang="ckb">وەرە، با پێکەوە بگەڕێینەوە سەر پردەکە</span><span class="t" dir="ltr" lang="tr">Gel, köprüye birlikte dönelim</span></div></div>`},
 { ku:'چرای ئەستێرەکان', tr:'Yıldız Feneri', sk:'چرای ئەستێرە', st:'Yıldız Feneri',
   body:()=>K(P([
-    'شازادە بچکۆلە دەیگوت:<span class="q">«ئەستێرەکان جوانن، چونکە لە یەکێکیاندا گوڵێک هەیە کە نابینرێت.»</span>',
+    'لە چیرۆکی شازادە بچکۆلەدا هاتووە:<span class="q">«ئەستێرەکان جوانن، چونکە لە یەکێکیاندا گوڵێک هەیە کە نابینرێت.»</span>',
     'منیش هەموو شەوێک سەیری ئاسمان دەکەم و دەزانم لە یەکێک لەو ئەستێرانەدا تۆ پێدەکەنیت؛ بۆیە هەموو ئەستێرەکان بۆ من پێدەکەنن.',
     'ئەم چرایە بۆ تۆ هەڵدەکەم، تا هەرگیز لە تاریکیدا ون نەبیت.',
-    'هەر ئەستێرەیەک کە بە ئاسماندا دەکشێت، ئارەزوویەکی منە بۆ تۆ: <span class="hl">هەمیشە دڵخۆش بیت، هەمیشە ڕووناک بیت، هەمیشە لە باوەشی مندا بیت.</span>'
+    'هەر ئەستێرەیەک کە بە ئاسماندا دەکشێت، ئارەزوویەکی منە بۆ تۆ، شازادە بچکۆلەکەم: <span class="hl">هەمیشە دڵخۆش بیت، هەمیشە ڕووناک بیت، هەمیشە لە باوەشی مندا بیت.</span>'
   ]))+ORN(STAR_SVG)+T(P([
-    'Küçük Prens derdi ki:<span class="q">«Yıldızlar güzeldir, çünkü birinde görünmeyen bir çiçek vardır.»</span>',
+    'Küçük Prens’in hikâyesinde şöyle yazar:<span class="q">«Yıldızlar güzeldir, çünkü birinde görünmeyen bir çiçek vardır.»</span>',
     'Ben de her gece gökyüzüne bakıyorum ve biliyorum: o yıldızlardan birinde sen gülüyorsun. Bu yüzden bütün yıldızlar bana gülüyor.',
     'Bu feneri senin için yakıyorum; karanlıkta asla yolunu kaybetme diye.',
-    'Kayan her yıldız, sana tuttuğum bir dilek: <span class="hl">Hep mutlu ol, hep ışıl ışıl ol, hep kollarımda ol.</span>'
+    'Kayan her yıldız, sana tuttuğum bir dilek, Küçük Prensim: <span class="hl">Hep mutlu ol, hep ışıl ışıl ol, hep kollarımda ol.</span>'
   ]))+`<div class="acts"><button class="btn-gold" data-act="stars"><span class="k" lang="ckb">ئەستێرەیەک داگیرسێنە</span><span class="sep">•</span><span class="t" lang="tr">Bir Yıldız Yak</span></button>
     <div class="sub"><span class="k" dir="rtl" lang="ckb">هەر جارێک ئارەزوویەک بکە</span><span class="t" dir="ltr" lang="tr">Her seferinde bir dilek tut</span></div></div>`},
-{ ku:'هۆکانی خۆشویستنت', tr:'Seni Sevme Nedenlerim', sk:'هۆکان', st:'Nedenlerim',
-  body:()=>K(`<div class="lead-k">دە هۆ لە نێو هەزاران هۆدا؛ پێنجیان بە کوردی، پێنجیان بە تورکی...</div>`+LIST([
-    'چونکە کاتێک پێدەکەنیت، دنیا بۆ چەند چرکەیەک لە سووڕانەوە دەوەستێت، تا گوێ لە دەنگی پێکەنینەکەت بگرێت.',
-    'چونکە چاوەکانت ماڵێکن کە هەرگیز تێیاندا هەست بە نامۆیی ناکەم.',
-    'چونکە دڵت وەک گوڵێک ناسکە، بەڵام لە هەموو دڕکەکانی دنیا بەهێزترە.',
-    'چونکە ناوت، ڕۆز، هەر جارێک دەیڵێم، وەک نزایەک لەسەر لێوەکانم دەگەشێتەوە.',
-    'چونکە لەگەڵ تۆدا، تەنانەت بێدەنگیش دەبێتە جوانترین گۆرانی.'],true))+ORN(HEART_SVG)+T(`<div class="lead-t">Binlerce nedenin arasından on tanesi; son beşi Türkçe...</div>`+LIST([
-    'Çünkü sen bakınca, sıradan bir salı akşamı bile bayram olur.',
-    'Çünkü sesin, yorgun günlerin sonunda kalbimin sığındığı en sıcak liman.',
-    'Çünkü kırılsan bile zarifçe kırılırsın; bir gül gibi, kimseyi incitmeden.',
-    'Çünkü seninle her şey yeniden başlıyor: sabahlar, şarkılar, ben.',
-    'Çünkü seni sevmek, her gece aynı yıldıza bakıp her gece yeniden hayran kalmak gibi.'],false,6))},
-{ ku:'پەیمانەکانی شازادە بچکۆلە', tr:'Küçük Prens’in Yeminleri', sk:'پەیمانەکان', st:'Yeminler',
-  body:()=>K(`<div class="lead-k">ئەمانە پەیمانەکانی شازادە بچکۆلەن بۆ تاقە گوڵەکەی:</div>`+LIST([
+{ ku:'جوانییەکانی تۆ و گەردوون', tr:'Senin ve Evrenin Güzellikleri', sk:'جوانییەکانت', st:'Güzelliğin',
+  body:()=>K(`<p><span class="q">«هۆکارێک نییە بۆ خۆشویستنی تۆ؛ چونکە ئەگەر هۆکارێکم هەبێت بۆ خۆشویستنت، ئەی ئەگەر ڕۆژێک ئەو هۆکارە نەما؟ ئیتر خۆشم ناوێیت؟ نەخێر... من بێ هیچ هۆکارێک و تا ئەبەد تۆم دەوێت بۆ ژیانم.»</span></p><div class="lead-k">ئەمانە هۆکار نین؛ تەنها سەرسوڕمانن بە جوانییەکانی تۆ، کە گەردوون لە تۆدا دەیانبینێت:</div>`+LIST([
+    'پێکەنینت وەک یەکەمین تیشکی بەیانییە کە بەسەر ئاوی بۆسفۆردا دەڕژێت؛ هەر شتێک بەری بکەوێت ڕووناک دەبێتەوە.',
+    'چاوەکانت دوو ئاسمانی شەون؛ هەر جارێک سەیریان دەکەم، ئەستێرەیەکی تازە تێیاندا دەدۆزمەوە.',
+    'ئارامیت وەک دەریایە لە نیوەشەودا؛ بێدەنگ، قووڵ، و پڕ لە ڕووناکیی مانگ.',
+    'دەنگت چرپەی بای بەهارە؛ نەرم دێت و هەموو گوڵەکانی دڵم دەگەشێنێتەوە.',
+    'هێزە ناسکەکەت وەک گوڵێکە کە لە نێو بەرددا دەکرێتەوە؛ نەرمە، بەڵام هیچ زریانێک نایچەمێنێتەوە.'],true))+ORN(STAR_SVG)+T(`<p><span class="q">«Seni sevmemin bir nedeni yok; çünkü seni bir nedenden ötürü sevseydim, ya bir gün o neden yok olursa? Artık seni sevmez miydim? Hayır... Ben seni hiçbir nedene bağlı olmadan, sonsuza dek hayatımda istiyorum.»</span></p><div class="lead-t">Bunlar neden değil; yalnızca evrenin sende gördüğü güzelliklere duyulan hayranlık:</div>`+LIST([
+    'Gülüşün, şafakta Boğaz’ın sularına düşen ilk ışık gibi; dokunduğu her şeyi aydınlatıyor.',
+    'Gözlerin, her gece içinde yeni bir yıldızın doğduğu iki gece göğü.',
+    'Sükûnetin, gece yarısı denizin derinliği gibi; sessiz, engin ve ay ışığıyla dolu.',
+    'Sesin, gökyüzünün kendi şarkısını hatırladığı o yumuşak melodi.',
+    'Narin gücün, kayaların arasından açan bir gül gibi; zarif, ama hiçbir fırtınanın eğemeyeceği kadar sağlam.'],false,6))},
+{ ku:'پەیمانەکانی باوان بۆ ڕۆز', tr:'Bawan’ın Rose’a Yeminleri', sk:'پەیمانەکان', st:'Yeminler',
+  body:()=>K(`<div class="lead-k">ئەمانە پەیمانەکانی باوانن بۆ شازادە بچکۆلەکەی و تاقە گوڵەکەی، ڕۆز:</div>`+LIST([
     'پەیمان دەدەم هەموو بەیانییەک شووشەکەت پاک بکەمەوە، تا خۆر هیچ تیشکێکی لێت نەشارێتەوە.',
     'پەیمان دەدەم لە بەرامبەر هەموو بایەکی ژیاندا ببمە پەرژینێک بۆت.',
     'پەیمان دەدەم پێکەنینەکەت وەک گەنجینەیەک بپارێزم، و هەرگیز نەهێڵم بە هۆی منەوە فرمێسکێک بکەوێتە سەر ڕوومەتت.',
     'پەیمان دەدەم هەرگیز بە تەنها جێت نەهێڵم؛ تەنانەت لە دوورترین شەویشدا، دەستم لە ناو دەستتدا دەبێت.',
-    'پەیمان دەدەم هەموو ڕۆژێک لە نوێوە خۆشم بوێیت، وەک یەکەمین ڕۆژ.'],true)+`<p class="lead-k" style="margin-top:12px">پەیمانی شازادەیەک، وەک ڕووناکی ئەستێرەیەک، کۆتایی نییە.</p>`)
-    +ORN(STAR_SVG)+T(`<div class="lead-t">Bunlar Küçük Prens’in tek gülüne verdiği yeminlerdir:</div>`+LIST([
+    'پەیمان دەدەم هەموو ڕۆژێک لە نوێوە خۆشم بوێیت، وەک یەکەمین ڕۆژ.'],true)+`<p class="lead-k" style="margin-top:12px">پەیمانی باوان بۆ تۆ، وەک ڕووناکی ئەستێرەیەک، کۆتایی نییە.</p>`)
+    +ORN(STAR_SVG)+T(`<div class="lead-t">Bunlar Bawan’ın Küçük Prensine ve tek gülü Rose’a verdiği yeminlerdir:</div>`+LIST([
     'Her sabah fanusunu sileceğim; güneş senden tek bir ışınını bile saklamasın diye.',
     'Hayatın bütün rüzgârlarına karşı sana siper olacağım.',
     'Gülüşünü bir hazine gibi koruyacağım; yanağına benim yüzümden tek bir gözyaşı düşmeyecek.',
     'Seni asla yalnız bırakmayacağım; en uzak gecede bile elim elinin içinde olacak.',
-    'Seni her gün yeniden, ilk günkü gibi seveceğim.'],false)+`<p class="lead-t" style="margin-top:12px">Bir prensin yemini, bir yıldızın ışığı gibidir: sonu yoktur.</p>`)},
+    'Seni her gün yeniden, ilk günkü gibi seveceğim.'],false)+`<p class="lead-t" style="margin-top:12px">Bawan’ın sana yemini, bir yıldızın ışığı gibidir: sonu yoktur.</p>`)},
 { ku:'نامەی کۆتایی بۆ ڕۆز', tr:'Rose’a Son Mektup', sk:'نامە', st:'Mektup',
   body:()=>K(P([
-    '<span class="hl">ڕۆزی خۆشەویستم، تاقە گوڵی گەردوونەکەم،</span>',
+    '<span class="hl">ڕۆزی خۆشەویستم، شازادە بچکۆلەکەم و تاقە گوڵی گەردوونەکەم،</span>',
     'نازانم لە کوێوە دەست پێ بکەم، چونکە هەر وشەیەک دەینووسم لە بەرامبەر تۆدا بچووک دەبێتەوە. بەڵام دەبێت بینووسم، چونکە دڵم چیتر ئەو هەموو خۆشەویستییە هەڵناگرێت.',
-    'پێش ئەوەی تۆ بێیت، ژیانم وەک هەسارەیەکی بچکۆلەی بێدەنگ بوو؛ ڕۆژەکان دەهاتن و دەڕۆیشتن بێ ئەوەی گوڵێک لە خاکەکەیدا بگەشێتەوە. پاشان تۆ هاتیت... وەک ئەو گوڵەی بەیانییەک لە ناکاو لەسەر هەسارەی شازادە بچکۆلە کرایەوە، هەموو جیهانی منت گۆڕی.',
+    'پێش ئەوەی تۆ بێیت، ژیانم وەک هەسارەیەکی بچکۆلەی بێدەنگ بوو؛ ڕۆژەکان دەهاتن و دەڕۆیشتن بێ ئەوەی گوڵێک لە خاکەکەیدا بگەشێتەوە. پاشان تۆ هاتیت... وەک ئەو گوڵەی بەیانییەک لە ناکاو لەسەر هەسارەیەکی بچکۆلە کرایەوە، هەموو جیهانی منت گۆڕی.',
     'تۆ فێرت کردم کە خۆشەویستی تەنها وشەیەک نییە؛ خۆشەویستی ئەوەیە کاتەکانت بۆ کەسێک تەرخان بکەیت و هەست بکەیت هیچت لە دەست نەداوە. فێرت کردم کە گرنگترین شتەکان بە چاو نابینرێن، تەنها بە دڵ دەبینرێن — و دڵی من هەموو جارێک تەنها تۆ دەبینێت.',
     'ئەگەر ڕۆژێک ماندوو بوویت، بیر لەم هەسارەیە بکەرەوە: لێرە کەسێک هەیە هەموو شەوێک چرای ئەستێرەکانت بۆ هەڵدەکات. ئەگەر ڕۆژێک ترسایت، بیر لەو شووشەیە بکەرەوە: من هەمیشە لە دەورتم، وەک دیوارێکی ڕوون کە ناهێڵێت هیچ بایەکی سارد بگاتە دڵت.',
     'ئیستانبوڵ جوانە، بۆسفۆر جوانە، ئەستێرەکان جوانن... بەڵام هیچیان وەک تۆ نین. تۆ هۆی ئەوەی کە بەیانیان بە هیواوە لە خەو هەڵدەستم و شەوان بە ئارامییەوە دەخەوم.',
     'ئەم جیهانە بچکۆلەیە دیاری منە بۆ تۆ؛ بەڵام لە ڕاستیدا تۆ دیارییەکەیت، تۆ جوانترین گوڵیت کە لە باخچەی ژیانمدا گەشایەوە.',
     'تا ئەو ڕۆژەی ئەستێرەکان دەکوژێنەوە، و تەنانەت دوای ئەویش... <span class="hl">خۆشم دەوێیت.</span>'
-  ])+'<div class="sig-k">هی تۆ بۆ هەمیشە،<br>شازادە بچکۆلەکەت</div>')+ORN(HEART_SVG)+T(P([
-    '<span class="hl">Sevgili Rose’um, evrenimin tek gülü,</span>',
+  ])+'<div class="sig-k">هی تۆ بۆ هەمیشە،<br>باوان</div>')+ORN(HEART_SVG)+T(P([
+    '<span class="hl">Sevgili Rose’um, Küçük Prensim ve evrenimin tek gülü,</span>',
     'Nereden başlayacağımı bilmiyorum; çünkü yazdığım her kelime senin karşında küçülüyor. Ama yazmalıyım, çünkü kalbim artık bu kadar sevgiyi içinde taşıyamıyor.',
-    'Sen gelmeden önce hayatım küçük, sessiz bir gezegen gibiydi. Günler gelip geçiyordu, toprağında tek bir çiçek açmadan. Sonra sen geldin... Küçük Prens’in gezegeninde bir sabah ansızın açan o gül gibi, bütün dünyamı değiştirdin.',
+    'Sen gelmeden önce hayatım küçük, sessiz bir gezegen gibiydi. Günler gelip geçiyordu, toprağında tek bir çiçek açmadan. Sonra sen geldin... küçük bir gezegende bir sabah ansızın açan o gül gibi, bütün dünyamı değiştirdin.',
     'Bana sevginin yalnızca bir kelime olmadığını öğrettin. Sevmek, birine saatlerini verip hiçbir şey kaybetmediğini hissetmekmiş. En önemli şeylerin gözle görülmediğini, ancak kalple görüldüğünü öğrettin — ve kalbim her seferinde yalnızca seni görüyor.',
     'Bir gün yorulursan, bu gezegeni düşün: Burada her gece senin için yıldız fenerlerini yakan biri var. Bir gün korkarsan, o cam fanusu düşün: Ben hep etrafındayım; soğuk hiçbir rüzgârın kalbine ulaşmasına izin vermeyen şeffaf bir duvar gibi.',
     'İstanbul güzel, Boğaz güzel, yıldızlar güzel... ama hiçbiri senin gibi değil. Sen, sabahları umutla uyanmamın, geceleri huzurla uyumamın sebebisin.',
     'Bu küçük dünya benim sana hediyem; ama aslında hediye sensin. Hayatımın bahçesinde açan en güzel gül sensin.',
     'Yıldızlar sönene kadar, hatta sonra bile... <span class="hl">seni seviyorum.</span>'
-  ])+'<div class="sig-t">Sonsuza dek senin,<br>Küçük Prensin</div>')}
+  ])+'<div class="sig-t">Sonsuza dek senin,<br>Bawan</div>')}
 ];
 const WHISPERS=[
   ['تۆ تاقە گوڵی گەردوونەکەمی','Sen evrenimin tek gülüsün'],
@@ -1378,17 +1398,19 @@ function updateEq(){ Music.levels(lv); for(let i=0;i<5;i++) eqBars[i].style.tran
    WORLD SETUP & CAMERAS
    ===================================================================== */
 const camera=new THREE.PerspectiveCamera(42,1,0.05,3000);
-const env=makeEnv();
+let env=null, planet=null;
+const PLANET_R=3;
+const BUILD_MS={};
+function ensurePlanet(){ if(planet) return planet; let t=performance.now(); env=makeEnv(); BUILD_MS.env=performance.now()-t; t=performance.now(); planet=buildPlanet(env); BUILD_MS.build=performance.now()-t; updateProgress(); return planet; }
 const bridge=buildBridge();
-const planet=buildPlanet(env);
 const state={started:false,view:'bridge',trans:false,cardOpen:false,visited:[0,0,0,0,0,0].map(()=>false),bridgeVisited:false,finale:false,finaleShow:0,finaleT:0,last:-1};
 const PC={theta:0.55,phi:1.2,dist:14,base:14,vt:0,vp:0,intro:1,fly:null,idle:0,target:new V3(0,0.9,0)};
-function fitPlanet(){ const vh=Math.tan(camera.fov*Math.PI/360), hh=vh*camera.aspect; PC.base=Math.max((planet.R*1.5)/hh,(planet.R*1.72)/vh); if(!PC.init){ PC.dist=PC.base; PC.init=true; } }
+function fitPlanet(){ const vh=Math.tan(camera.fov*Math.PI/360), hh=vh*camera.aspect; PC.base=Math.max((PLANET_R*1.5)/hh,(PLANET_R*1.72)/vh); if(!PC.init){ PC.dist=PC.base; PC.init=true; } }
 function resize(){
   W=app.clientWidth||innerWidth; H=app.clientHeight||innerHeight;
   renderer.setSize(W,H,false);
   const w=Math.round(W*DPR), h=Math.round(H*DPR);
-  rtMain.setSize(w,h); rtFlat.setSize(w,h); rtA.setSize(w>>1,h>>1); rtB.setSize(w>>1,h>>1); rtC.setSize(w>>2,h>>2); rtD.setSize(w>>2,h>>2);
+  rtMain.setSize(w,h); rtFlat.setSize(w,h); rtA.setSize(w>>1,h>>1); rtB.setSize(w>>1,h>>1); if(isMobile){ rtC.setSize(4,4); rtD.setSize(4,4); } else { rtC.setSize(w>>2,h>>2); rtD.setSize(w>>2,h>>2); }
   compMat.uniforms.res.value.set(w,h);
   camera.aspect=W/H; camera.fov=W/H<1?50:40; camera.updateProjectionMatrix();
   U.scale.value=h/(2*Math.tan(camera.fov*Math.PI/360));
@@ -1441,6 +1463,7 @@ function tapAt(x,y){
   const r=app.getBoundingClientRect(); x-=r.left; y-=r.top;
   if(state.view==='bridge'){ bridge.tap(x,y); markBridge(); return; }
   ray.setFromCamera({x:x/W*2-1,y:-(y/H)*2+1},camera);
+  if(!planet) return;
   const hits=ray.intersectObjects(planet.hit,false);
   if(hits.length&&hits[0].object.userData.kind!=='planet'){ const u=hits[0].object.userData; if(u.kind==='dome'){ planet.burstDome(); const w=WHISPERS[(Math.random()*WHISPERS.length)|0]; toastMsg(w[0],w[1],3400); } else if(u.kind==='beacon') openStation(u.i); }
 }
@@ -1456,7 +1479,7 @@ const labels=STATIONS.map((s,i)=>{ const b=document.createElement('button'); b.c
   b.addEventListener('click',ev=>{ ev.stopPropagation(); openStation(i); }); labelsEl.appendChild(b); return b; });
 const tv=new V3(), tw=new V3();
 function updateLabels(){
-  const on=state.started&&state.view==='planet'&&!state.trans&&!modalOpen()&&!card.classList.contains('peek')&&PC.intro<0.05;
+  const on=!!planet&&state.started&&state.view==='planet'&&!state.trans&&!modalOpen()&&!card.classList.contains('peek')&&PC.intro<0.05;
   labelsEl.classList.toggle('off',!on); if(!on) return;
   const C=camera.position, R=planet.R;
   planet.beacons.forEach((b,i)=>{
@@ -1474,7 +1497,7 @@ function updateLabels(){
 function updateProgress(){
   const n=state.visited.filter(Boolean).length; $('#progNum').textContent=kuN(n)+'/'+kuN(6);
   const d=$('#pdots').children; for(let i=0;i<6;i++) d[i].classList.toggle('on',state.visited[i]); d[6].classList.toggle('on',state.bridgeVisited);
-  planet.beacons.forEach((b,i)=>{ b.done=state.visited[i]; labels[i].classList.toggle('done',state.visited[i]); });
+  for(let i=0;i<6;i++){ labels[i].classList.toggle('done',state.visited[i]); if(planet) planet.beacons[i].done=state.visited[i]; }
 }
 const card=$('#card'), cBody=$('#cBody');
 function openStation(i){
@@ -1509,11 +1532,12 @@ function goTo(v){
   state.trans=true; viewUI(v);
   const from=state.view;
   tween(0.9,k=>{ const e=easeIn(k); veil.style.opacity=e.toFixed(3); if(from==='planet') PC.intro=e*0.4; else bridge.V.intro=e*0.5; },()=>{
+    if(v==='planet'){ ensurePlanet(); const t=performance.now(); try{ renderer.compile(planet.scene,camera); }catch(e){} BUILD_MS.compile=performance.now()-t; }
     state.view=v;
     if(v==='planet') PC.intro=1; else bridge.V.intro=0.6;
     tween(2.0,k=>{ const e=easeInOut(k); if(v==='planet') PC.intro=1-e; else bridge.V.intro=0.6*(1-e); veil.style.opacity=(1-easeOut(Math.min(1,k*1.6))).toFixed(3); },()=>{
       state.trans=false; veil.style.opacity='0'; PC.intro=0; bridge.V.intro=0;
-      if(v==='bridge'){ bridge.led.show('ku',true); }
+      if(v==='bridge'){ bridge.led.show(bridge.led.idx,true); }
     });
   });
 }
@@ -1554,7 +1578,7 @@ $('#startBtn').addEventListener('click',e=>{
   for(let i=0;i<(isMobile?120:200);i++){ const a=rand(TAU),sp=rand(40,320); sparks.push({x:r.left+r.width/2,y:r.top+r.height/2,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp-60,r:rand(.4,1.4),l:rand(.8,2)}); }
   curtain.classList.add('leaving'); state.started=true;
   bridge.V.intro=0.7;
-  tween(3.6,k=>{ bridge.V.intro=0.7*(1-easeInOut(k)); },()=>{ bridge.V.intro=0; bridge.led.show('ku',true); toastMsg('دەست لە ئاسمان بدە، یان پەنجەت ڕابکێشە','Gökyüzüne dokun ya da parmağını kaydır',4200); });
+  tween(3.6,k=>{ bridge.V.intro=0.7*(1-easeInOut(k)); },()=>{ bridge.V.intro=0; bridge.led.show(0,true); toastMsg('دەست لە ئاسمان بدە، یان پەنجەت ڕابکێشە','Gökyüzüne dokun ya da parmağını kaydır',4200); });
   setTimeout(()=>$('#hud').classList.add('show'),2200);
   setTimeout(()=>{ curtain.classList.add('gone'); dustOn=false; },2500);
 });
@@ -1567,7 +1591,7 @@ window.addEventListener('orientationchange',()=>setTimeout(resize,250));
 if(window.visualViewport) window.visualViewport.addEventListener('resize',resize);
 $('#credit').innerHTML=BRIDGE.credit;
 resize(); viewUI('bridge'); updateProgress(); renderTracks(); setTitle();
-const fontsReady=(document.fonts&&document.fonts.load)?Promise.all([document.fonts.load("800 40px Vazirmatn","بۆ جوانترین"),document.fonts.load("700 40px 'Playfair Display'","Seni Seviyorum")]).catch(()=>{}):Promise.resolve();
+const fontsReady=(document.fonts&&document.fonts.load)?Promise.all([document.fonts.load("800 40px Vazirmatn",LED_MESSAGES.filter(m=>m.rtl).map(m=>m.t).join(' ')),document.fonts.load("700 40px 'Playfair Display'",LED_MESSAGES.filter(m=>!m.rtl).map(m=>m.t).join(' '))]).catch(()=>{}):Promise.resolve();
 fontsReady.then(()=>bridge.led.build());
 let last=performance.now(), Tm=0;
 function frame(now){
@@ -1575,7 +1599,7 @@ function frame(now){
   const dt=Math.min(0.05,Math.max(0,(now-last)/1000)); last=now;
   tick(dt);
 }
-if(/[?&]qa=1/.test(location.search)) window.__qa={state,bridge,planet,PC,camera,step:(n,dt)=>{ for(let i=0;i<n;i++) tick(dt||1/30); }};
+if(/[?&]qa=1/.test(location.search)) window.__qa={state,bridge,BUILD_MS,get planet(){ return planet; },PC,camera,step:(n,dt)=>{ for(let i=0;i<n;i++) tick(dt||1/30); }};
 function tick(dt){
   Tm+=dt; U.time.value=Tm;
   runTweens(dt); drawDust(dt,Tm);
